@@ -10,6 +10,7 @@ typedef struct SensorMetrics
     double pressure;
     double humidity;
     double co2;
+    double voltage;
 
     union
     {
@@ -20,6 +21,7 @@ typedef struct SensorMetrics
             uint8_t has_pres : 1;
             uint8_t has_hum : 1;
             uint8_t has_co2 : 1;
+            uint8_t has_voltage : 1;
         };
     } valid;
 } SensorMetrics;
