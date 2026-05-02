@@ -251,6 +251,14 @@ void send_metrics()
     esp_http_client_cleanup(client);
 }
 
+void read_ds18b20_temperature_and_standby()
+{
+    ESP_ERROR_CHECK(ds18b20_get_temperature(ds18b20_handle, &soil_temperature));
+    ds18b20_del_device(ds18b20_handle);
+    onewire_bus_del(onewire_bus);
+    gpio_set_direction(GPIO_NUM_1, GPIO_MODE_DISABLE);
+}
+
 void app_main(void)
 {
     wifi_init_nvs();
@@ -259,20 +267,17 @@ void app_main(void)
 
     configure_1wire();
     configure_bme();
-    light_sleep(750000, NULL);
 
 #if CONFIG_DEBUG_HTTP_CLIENT
     esp_log_level_set("HTTP_CLIENT", ESP_LOG_VERBOSE);
 #endif
 
+    light_sleep(20000, NULL);
     ESP_ERROR_CHECK(bme280_get_sensor_data(BME280_ALL, &bme_data, &bmx_sensor));
     ESP_ERROR_CHECK(bme280_set_sensor_mode(BME280_POWERMODE_SLEEP, &bmx_sensor));
 
-    ESP_ERROR_CHECK(ds18b20_get_temperature(ds18b20_handle, &soil_temperature));
-    ds18b20_del_device(ds18b20_handle);
-    onewire_bus_del(onewire_bus);
-    gpio_set_direction(GPIO_NUM_1, GPIO_MODE_DISABLE);
-    
+    light_sleep(73000, NULL);
+    read_ds18b20_temperature_and_standby();
 
     wifi_init_sta();
     read_battery_voltage();
