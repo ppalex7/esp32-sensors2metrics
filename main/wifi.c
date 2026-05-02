@@ -55,6 +55,7 @@ static void event_handler(void *arg, esp_event_base_t event_base, int32_t event_
     {
         xEventGroupSetBits(s_wifi_event_group, WIFI_FAIL_BIT);
         ESP_LOGI(TAG, "connect to the AP fail");
+        s_wifi_valid = false;
     }
 }
 
