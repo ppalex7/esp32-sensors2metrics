@@ -6,6 +6,7 @@ idf_component_register(SRCS
                            
                        PRIV_REQUIRES
                               cjson
+                              esp_adc
                               esp_driver_gpio
                               esp_driver_i2c
                               esp_http_client

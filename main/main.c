@@ -3,136 +3,94 @@
 
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "esp_adc/adc_oneshot.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_rom_sys.h"
+#include "esp_sleep.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
 
+#include "bme280.h"
+#include "bmx_hal.h"
 #include "cJSON.h"
-#include "led_strip.h"
+#include "ds18b20.h"
+#include "onewire_bus.h"
 #include "scd4x_i2c.h"
 
 #include "wifi.h"
-#include "bmp.h"
 #include "metrics.h"
-#include "sensirion.h"
+
+#define SLEEP_TIME_SEC 20
 
 static gpio_num_t i2c_gpio_sda = CONFIG_I2C_MASTER_SDA;
 static gpio_num_t i2c_gpio_scl = CONFIG_I2C_MASTER_SCL;
 static i2c_port_t i2c_port = I2C_NUM_0;
+static i2c_master_dev_handle_t bme_handle;
+static struct bme280_dev bmx_sensor;
+static struct bme280_data bme_data;
 
-static const char *TAG = "co2-monitoring";
+static const char *TAG = "Greenhouse";
 
-volatile int b_tmp_metric;
-static struct SensorMetrics pressure_metrics = {
-    .sensor_name = CONFIG_PRESSURE_SENSOR_NAME,
-    .valid.all_flags = 0,
-};
-static struct SensorMetrics co2_metrics = {
-    .sensor_name = "SCD40",
-    .valid.all_flags = 0,
-};
+static volatile int b_tmp_metric = true;
 
-SensorMetrics *all_metrics[] = {&pressure_metrics, &co2_metrics};
+static onewire_bus_handle_t onewire_bus = NULL;
+static ds18b20_device_handle_t ds18b20_handle;
+static float soil_temperature = 0;
 
-#ifdef CONFIG_IDF_TARGET_ESP32C6
-static led_strip_handle_t led_strip;
-void update_led_task(void *pvParameter)
+static float voltage = 0;
+
+void light_sleep(uint32_t period_us, void *intf_ptr)
 {
-    uint8_t r = 16, g = 24, b = 39;
-    led_strip_set_pixel(led_strip, 0, r, g, b);
-    led_strip_refresh(led_strip);
-    while (1)
-    {
-        if (co2_metrics.valid.has_co2)
-        {
-            b = 0;
-            if (co2_metrics.co2 <= 600)
-            {
-                r = 0;
-                g = 255;
-            }
-            else if (co2_metrics.co2 <= 800)
-            {
-                // Переход Зеленый -> Желтый (растет Красный)
-                // (co2 - 600) / 200 даст нам коэффициент от 0 до 1
-                r = (uint8_t)((co2_metrics.co2 - 600) / 200.0 * 255);
-                g = 255;
-            }
-            else if (co2_metrics.co2 <= 1200)
-            {
-                // Переход Желтый -> Красный (падает Зеленый)
-                r = 255;
-                g = (uint8_t)(255 - ((co2_metrics.co2 - 800) / 400.0 * 255));
-            }
-            else
-            {
-                r = 255;
-                g = 0;
-            }
-        }
-        if (b_tmp_metric)
-        {
-            led_strip_set_pixel(led_strip, 0, 0, 0, 60);
-            led_strip_refresh(led_strip);
-            vTaskDelay(pdMS_TO_TICKS(200));
-        }
-        led_strip_set_pixel(led_strip, 0, r >> 3, g >> 3, b >> 3);
-        led_strip_refresh(led_strip);
-        vTaskDelay(pdMS_TO_TICKS(10000));
-    }
-}
-#endif
-
-void input_polling_task(void *pvParameter)
-{
-    while (1)
-    {
-        b_tmp_metric = !gpio_get_level(CONFIG_DEBUG_PIN);
-#ifdef CONFIG_IDF_TARGET_ESP32C3
-        gpio_set_level(GPIO_NUM_8, !b_tmp_metric);
-#endif
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
+    // esp_sleep_enable_timer_wakeup(period_us);
+    // esp_light_sleep_start();
+    esp_rom_delay_us(period_us);
 }
 
-static void configure_gpio()
+void configure_1wire()
 {
-#ifdef CONFIG_IDF_TARGET_ESP32C3
-    gpio_config_t led_conf = {
-        .pin_bit_mask = (1ULL << GPIO_NUM_8),
-        .mode = GPIO_MODE_OUTPUT,
+    onewire_bus_config_t bus_config = {
+        .bus_gpio_num = GPIO_NUM_1,
     };
-    gpio_config(&led_conf);
-#endif
+    onewire_bus_rmt_config_t rmt_config = {
+        .max_rx_bytes = 10};
 
-    gpio_config_t input_conf = {
-        .pin_bit_mask = (1ULL << CONFIG_DEBUG_PIN),
-        .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
-    };
-    gpio_config(&input_conf);
-    configASSERT(xTaskCreate(input_polling_task, "poll_input", 512, NULL, 5, NULL));
+    // Создаем шину
+    ESP_ERROR_CHECK(onewire_new_bus_rmt(&bus_config, &rmt_config, &onewire_bus));
 
-#ifdef CONFIG_IDF_TARGET_ESP32C6
-    led_strip_config_t strip_config = {
-        .strip_gpio_num = GPIO_NUM_8, // GPIO встроенного светодиода на C6
-        .max_leds = 1,
-        .color_component_format = LED_STRIP_COLOR_COMPONENT_FMT_GRB,
-        .led_model = LED_MODEL_WS2812,
-        .flags.invert_out = false,
-    };
-    led_strip_rmt_config_t rmt_config = {
-        .clk_src = RMT_CLK_SRC_DEFAULT,
-        .resolution_hz = 10 * 1000 * 1000,
-        .flags.with_dma = false,
-    };
-    ESP_ERROR_CHECK(led_strip_new_rmt_device(&strip_config, &rmt_config, &led_strip));
-    configASSERT(xTaskCreate(update_led_task, "indicate_co2", 1024, NULL, 5, NULL));
-#endif
+    ds18b20_config_t my_cfg = {};
+    onewire_device_t my_device = {
+        .bus = onewire_bus,
+        .address = 0xBE0224E95847F828ULL};
+
+    ESP_ERROR_CHECK(ds18b20_new_device_from_enumeration(&my_device, &my_cfg, &ds18b20_handle));
+    ESP_ERROR_CHECK(ds18b20_trigger_temperature_conversion_for_all(onewire_bus));
 }
 
-static void configure_i2c()
+void read_battery_voltage()
+{
+    adc_oneshot_unit_handle_t adc1_handle;
+    adc_oneshot_unit_init_cfg_t init_config1 = {.unit_id = ADC_UNIT_1};
+    ESP_ERROR_CHECK(adc_oneshot_new_unit(&init_config1, &adc1_handle));
+
+    adc_oneshot_chan_cfg_t config = {
+        .bitwidth = ADC_BITWIDTH_DEFAULT,
+        .atten = ADC_ATTEN_DB_12,
+    };
+    ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, ADC_UNIT_1, &config));
+
+    int raw;
+    ESP_ERROR_CHECK(adc_oneshot_read(adc1_handle, ADC_CHANNEL_0, &raw));
+    ESP_ERROR_CHECK(adc_oneshot_del_unit(adc1_handle));
+
+    // Расчет: raw * коэфф. АЦП * 2 (делитель 1М+1М)
+    voltage = (raw * 3.3 / 4095.0) * 2.0;
+
+    gpio_set_direction(GPIO_NUM_0, GPIO_MODE_DISABLE);
+}
+
+static void configure_bme()
 {
     i2c_master_bus_config_t i2c_bus_config = {
         .clk_source = I2C_CLK_SRC_DEFAULT,
@@ -142,15 +100,33 @@ static void configure_i2c()
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    i2c_master_bus_handle_t tool_bus_handle;
-    ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_config, &tool_bus_handle));
+    i2c_master_bus_handle_t bus_handle;
+    ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_config, &bus_handle));
 
-    add_sensirion_device_to_i2c_bus();
-    ESP_ERROR_CHECK(scd4x_stop_periodic_measurement());
-    ESP_ERROR_CHECK(scd4x_start_low_power_periodic_measurement());
+    i2c_device_config_t i2c_dev_conf = {
+        .scl_speed_hz = 10000,
+        .device_address = BME280_I2C_ADDR_PRIM,
+    };
+    ESP_ERROR_CHECK(i2c_master_bus_add_device(bus_handle, &i2c_dev_conf, &bme_handle));
 
-    add_bmx_device_to_i2c_bus();
-    ESP_ERROR_CHECK(bmx_configure_device());
+    bmx_sensor.intf = BME280_I2C_INTF;
+    bmx_sensor.read = bmx_i2c_read;
+    bmx_sensor.write = bmx_i2c_write;
+    bmx_sensor.delay_us = light_sleep;
+    bmx_sensor.intf_ptr = bme_handle;
+
+    ESP_ERROR_CHECK(bme280_init(&bmx_sensor));
+
+    struct bme280_settings settings;
+    ESP_ERROR_CHECK(bme280_get_sensor_settings(&settings, &bmx_sensor));
+
+    settings.osr_h = BME280_OVERSAMPLING_1X;
+    settings.osr_p = BME280_OVERSAMPLING_1X;
+    settings.osr_t = BME280_OVERSAMPLING_1X;
+    settings.filter = BME280_FILTER_COEFF_OFF;
+    uint8_t settings_sel = BME280_SEL_OSR_PRESS | BME280_SEL_OSR_TEMP | BME280_SEL_OSR_HUM | BME280_SEL_FILTER;
+    ESP_ERROR_CHECK(bme280_set_sensor_settings(settings_sel, &settings, &bmx_sensor));
+    ESP_ERROR_CHECK(bme280_set_sensor_mode(BME280_POWERMODE_FORCED, &bmx_sensor));
 }
 
 #if CONFIG_DEBUG_HTTP_CLIENT
@@ -174,59 +150,55 @@ void send_metrics()
 #error "location label is mandatory"
 #endif
     cJSON_AddStringToObject(labels, "location", CONFIG_MONITORING_LABEL_LOCATION);
-    cJSON_AddStringToObject(labels, "room", CONFIG_MONITORING_LABEL_ROOM);
+    cJSON_AddStringToObject(labels, "room", "теплица");
     if (b_tmp_metric)
     {
         cJSON_AddBoolToObject(labels, "debug", cJSON_True);
     }
     cJSON *metrics = cJSON_AddArrayToObject(root, "metrics");
 
-    for (size_t i = 0; i < sizeof(all_metrics) / sizeof(all_metrics[0]); i++)
-    {
-        SensorMetrics *m = all_metrics[i];
-        cJSON *metric_labels = cJSON_CreateObject();
-        cJSON_AddStringToObject(metric_labels, "sensor", m->sensor_name);
+    cJSON *bme_labels = cJSON_CreateObject();
+    cJSON_AddStringToObject(bme_labels, "sensor", "BME280");
+    cJSON_AddStringToObject(bme_labels, "target", "воздух");
 
-        if (m->valid.has_temp)
-        {
-            cJSON *metric = cJSON_CreateObject();
-            cJSON_AddItemToObject(metric, "labels", cJSON_Duplicate(metric_labels, true));
-            cJSON_AddStringToObject(metric, "name", "temperature");
-            cJSON_AddNumberToObject(metric, "value", m->temperature);
-            cJSON_AddItemToArray(metrics, metric);
-        }
-        if (m->valid.has_pres)
-        {
-            cJSON *metric = cJSON_CreateObject();
-            cJSON_AddItemToObject(metric, "labels", cJSON_Duplicate(metric_labels, true));
-            cJSON_AddStringToObject(metric, "name", "air_pressure");
-            cJSON_AddNumberToObject(metric, "value", m->pressure);
-            cJSON_AddItemToArray(metrics, metric);
-        }
-        if (m->valid.has_hum)
-        {
-            cJSON *metric = cJSON_CreateObject();
-            cJSON_AddItemToObject(metric, "labels", cJSON_Duplicate(metric_labels, true));
-            cJSON_AddStringToObject(metric, "name", "relative_humidity");
-            cJSON_AddNumberToObject(metric, "value", m->humidity);
-            cJSON_AddItemToArray(metrics, metric);
-        }
-        if (m->valid.has_co2)
-        {
-            cJSON *metric = cJSON_CreateObject();
-            cJSON_AddItemToObject(metric, "labels", cJSON_Duplicate(metric_labels, true));
-            cJSON_AddStringToObject(metric, "name", "co2_concentration");
-            cJSON_AddNumberToObject(metric, "value", m->co2);
-            cJSON_AddItemToArray(metrics, metric);
-        }
-        cJSON_Delete(metric_labels);
-    }
+    cJSON *bme_temp_metric = cJSON_CreateObject();
+    cJSON_AddItemToObject(bme_temp_metric, "labels", cJSON_Duplicate(bme_labels, true));
+    cJSON_AddStringToObject(bme_temp_metric, "name", "temperature");
+    cJSON_AddNumberToObject(bme_temp_metric, "value", bme_data.temperature);
+    cJSON_AddItemToArray(metrics, bme_temp_metric);
 
-    cJSON *metric_uptime = cJSON_CreateObject();
-    cJSON_AddStringToObject(metric_uptime, "name", "uptime");
-    cJSON_AddNumberToObject(metric_uptime, "value", esp_timer_get_time() / 1000000);
-    cJSON_AddStringToObject(metric_uptime, "type", "IGAUGE");
-    cJSON_AddItemToArray(metrics, metric_uptime);
+    cJSON *bme_pressure_metric = cJSON_CreateObject();
+    cJSON_AddItemToObject(bme_pressure_metric, "labels", cJSON_Duplicate(bme_labels, true));
+    cJSON_AddStringToObject(bme_pressure_metric, "name", "air_pressure");
+    cJSON_AddNumberToObject(bme_pressure_metric, "value", bme_data.pressure);
+    cJSON_AddItemToArray(metrics, bme_pressure_metric);
+
+    cJSON *bme_humidity_metric = cJSON_CreateObject();
+    cJSON_AddItemToObject(bme_humidity_metric, "labels", cJSON_Duplicate(bme_labels, true));
+    cJSON_AddStringToObject(bme_humidity_metric, "name", "relative_humidity");
+    cJSON_AddNumberToObject(bme_humidity_metric, "value", bme_data.humidity);
+    cJSON_AddItemToArray(metrics, bme_humidity_metric);
+
+    cJSON_Delete(bme_labels);
+
+    cJSON *voltage_labels = cJSON_CreateObject();
+    cJSON_AddStringToObject(voltage_labels, "sensor", "ESP32C6");
+    cJSON_AddStringToObject(voltage_labels, "target", "battery");
+    cJSON *metric_voltage = cJSON_CreateObject();
+    cJSON_AddItemToObject(metric_voltage, "labels", voltage_labels);
+    cJSON_AddStringToObject(metric_voltage, "name", "voltage");
+    cJSON_AddNumberToObject(metric_voltage, "value", voltage);
+    cJSON_AddStringToObject(metric_voltage, "type", "IGAUGE");
+    cJSON_AddItemToArray(metrics, metric_voltage);
+
+    cJSON *ds_labels = cJSON_CreateObject();
+    cJSON_AddStringToObject(ds_labels, "sensor", "DS18B20");
+    cJSON_AddStringToObject(ds_labels, "target", "почва");
+    cJSON *ds_temp_metric = cJSON_CreateObject();
+    cJSON_AddItemToObject(ds_temp_metric, "labels", ds_labels);
+    cJSON_AddStringToObject(ds_temp_metric, "name", "temperature");
+    cJSON_AddNumberToObject(ds_temp_metric, "value", soil_temperature);
+    cJSON_AddItemToArray(metrics, ds_temp_metric);
 
     char *post_data = cJSON_PrintUnformatted(root);
 
@@ -270,36 +242,36 @@ void send_metrics()
 void app_main(void)
 {
     wifi_init_nvs();
-    wifi_init_sta();
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
 
-    configure_gpio();
-    configure_i2c();
+    configure_1wire();
+    configure_bme();
+    light_sleep(750000, NULL);
 
 #if CONFIG_DEBUG_HTTP_CLIENT
     esp_log_level_set("HTTP_CLIENT", ESP_LOG_VERBOSE);
 #endif
 
-    bool co2_ready = false;
-    TickType_t xCycleStartTime;
-    while (1)
-    {
-        xCycleStartTime = xTaskGetTickCount();
-        bmx_read_measurement(&pressure_metrics);
-        if (pressure_metrics.valid.has_pres)
-        {
-            scd4x_set_ambient_pressure((uint32_t)pressure_metrics.pressure);
-        }
+    read_battery_voltage();
 
-        scd4x_get_data_ready_status(&co2_ready);
-        if (co2_ready)
-        {
-            sensirion_read_measurement(&co2_metrics);
-        }
-        else
-        {
-            ESP_LOGI(TAG, "data from sensirion is not available");
-        }
+    ESP_ERROR_CHECK(bme280_get_sensor_data(BME280_ALL, &bme_data, &bmx_sensor));
+    ESP_ERROR_CHECK(bme280_set_sensor_mode(BME280_POWERMODE_SLEEP, &bmx_sensor));
+
+    ESP_ERROR_CHECK(ds18b20_get_temperature(ds18b20_handle, &soil_temperature));
+    ds18b20_del_device(ds18b20_handle);
+    onewire_bus_del(onewire_bus);
+    gpio_set_direction(GPIO_NUM_1, GPIO_MODE_DISABLE);
+    
+
+    wifi_init_sta();
+    if (is_connected())
+    {
         send_metrics();
-        vTaskDelayUntil(&xCycleStartTime, pdMS_TO_TICKS(10000));
     }
+
+    stop_wifi();
+    esp_sleep_enable_timer_wakeup(SLEEP_TIME_SEC * 1000000ULL);
+    ESP_LOGI(TAG, "Entering deep sleep...");
+    esp_deep_sleep_start();
 }
