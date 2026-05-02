@@ -253,8 +253,6 @@ void app_main(void)
     esp_log_level_set("HTTP_CLIENT", ESP_LOG_VERBOSE);
 #endif
 
-    read_battery_voltage();
-
     ESP_ERROR_CHECK(bme280_get_sensor_data(BME280_ALL, &bme_data, &bmx_sensor));
     ESP_ERROR_CHECK(bme280_set_sensor_mode(BME280_POWERMODE_SLEEP, &bmx_sensor));
 
@@ -265,6 +263,7 @@ void app_main(void)
     
 
     wifi_init_sta();
+    read_battery_voltage();
     if (is_connected())
     {
         send_metrics();
