@@ -27,6 +27,7 @@
 static gpio_num_t i2c_gpio_sda = CONFIG_I2C_MASTER_SDA;
 static gpio_num_t i2c_gpio_scl = CONFIG_I2C_MASTER_SCL;
 static i2c_port_t i2c_port = I2C_NUM_0;
+static i2c_master_bus_handle_t i2c_bus;
 static i2c_master_dev_handle_t bme_handle;
 static struct bme280_dev bmx_sensor;
 static struct bme280_data bme_data;
@@ -112,14 +113,13 @@ static void configure_bme()
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    i2c_master_bus_handle_t bus_handle;
-    ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_config, &bus_handle));
+    ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_config, &i2c_bus));
 
     i2c_device_config_t i2c_dev_conf = {
         .scl_speed_hz = 10000,
         .device_address = BME280_I2C_ADDR_PRIM,
     };
-    ESP_ERROR_CHECK(i2c_master_bus_add_device(bus_handle, &i2c_dev_conf, &bme_handle));
+    ESP_ERROR_CHECK(i2c_master_bus_add_device(i2c_bus, &i2c_dev_conf, &bme_handle));
 
     bmx_sensor.intf = BME280_I2C_INTF;
     bmx_sensor.read = bmx_i2c_read;
@@ -251,6 +251,23 @@ void send_metrics()
     esp_http_client_cleanup(client);
 }
 
+void read_bme_temperature_and_standby()
+{
+    ESP_ERROR_CHECK(bme280_get_sensor_data(BME280_ALL, &bme_data, &bmx_sensor));
+    ESP_ERROR_CHECK(bme280_set_sensor_mode(BME280_POWERMODE_SLEEP, &bmx_sensor));
+
+    if (i2c_bus != NULL) {
+        i2c_master_bus_rm_device(bme_handle);
+        i2c_del_master_bus(i2c_bus);
+    }
+
+    gpio_set_direction(i2c_gpio_sda, GPIO_MODE_DISABLE);
+    gpio_set_pull_mode(i2c_gpio_sda, GPIO_FLOATING);
+
+    gpio_set_direction(i2c_gpio_scl, GPIO_MODE_DISABLE);
+    gpio_set_pull_mode(i2c_gpio_scl, GPIO_FLOATING);
+}
+
 void read_ds18b20_temperature_and_standby()
 {
     ESP_ERROR_CHECK(ds18b20_get_temperature(ds18b20_handle, &soil_temperature));
@@ -273,8 +290,7 @@ void app_main(void)
 #endif
 
     light_sleep(20000, NULL);
-    ESP_ERROR_CHECK(bme280_get_sensor_data(BME280_ALL, &bme_data, &bmx_sensor));
-    ESP_ERROR_CHECK(bme280_set_sensor_mode(BME280_POWERMODE_SLEEP, &bmx_sensor));
+    read_bme_temperature_and_standby();
 
     light_sleep(73000, NULL);
     read_ds18b20_temperature_and_standby();
