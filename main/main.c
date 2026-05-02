@@ -80,13 +80,25 @@ void read_battery_voltage()
     };
     ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, ADC_UNIT_1, &config));
 
+    adc_cali_handle_t cali_handle = NULL;
+    adc_cali_curve_fitting_config_t cali_config = {
+        .unit_id = ADC_UNIT_1,
+        .chan = ADC_CHANNEL_0,
+        .atten = ADC_ATTEN_DB_12,
+        .bitwidth = ADC_BITWIDTH_DEFAULT,
+    };
+    ESP_ERROR_CHECK(adc_cali_create_scheme_curve_fitting(&cali_config, &cali_handle));
+
     int raw;
     ESP_ERROR_CHECK(adc_oneshot_read(adc1_handle, ADC_CHANNEL_0, &raw));
+
+    int voltage_mv = 0;
+    ESP_ERROR_CHECK(adc_cali_raw_to_voltage(cali_handle, raw, &voltage_mv));
+
+    voltage = (voltage_mv * 2.0) / 1000.0;
+
     ESP_ERROR_CHECK(adc_oneshot_del_unit(adc1_handle));
-
-    // Расчет: raw * коэфф. АЦП * 2 (делитель 1М+1М)
-    voltage = (raw * 3.3 / 4095.0) * 2.0;
-
+    ESP_ERROR_CHECK(adc_cali_delete_scheme_curve_fitting(cali_handle));
     gpio_set_direction(GPIO_NUM_0, GPIO_MODE_DISABLE);
 }
 
