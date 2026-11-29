@@ -83,3 +83,11 @@ API (only when enabled; POST requests require `Content-Type: application/json`):
 - `POST /api/plant-light/manual`: `{"on":true}` or `{"on":false}`. Returns lighting status; `409 Conflict` if automatic mode is active or if turning on before synchronization.
 
 Both POST responses wrap the lighting status in `plant_lighting`. As with the rest of the local API, use only on the trusted local network.
+
+Host-side schedule policy and UI tests (no ESP-IDF required):
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -I main main/plant_light_policy.c tests/test_plant_light_policy.c -o /tmp/test_plant_light_policy
+/tmp/test_plant_light_policy
+node tests/test_plant_light_ui.js
+```
