@@ -111,7 +111,7 @@ static void lighting_task(void *arg)
         xSemaphoreTake(lock, portMAX_DELAY);
         update_output_locked();
         xSemaphoreGive(lock);
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        vTaskDelay(pdMS_TO_TICKS(5000));
     }
 }
 

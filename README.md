@@ -68,7 +68,7 @@ The firmware starts SNTP after acquiring Wi-Fi IP, using `pool.ntp.org` by defau
 
 The lighting section of the page offers two modes, two local daily times and a Save button:
 
-- **Automatic:** on from the start time inclusive until the end time exclusive. The schedule must be within the same day, with start strictly earlier than end. The independent lighting task checks the time every second, including while the monitoring client is busy or the Internet is temporarily unavailable after a successful synchronization. Subsequent SNTP corrections are reflected in the schedule.
+- **Automatic:** on from the start time inclusive until the end time exclusive. The schedule must be within the same day, with start strictly earlier than end. The independent lighting task checks the time every five seconds, including while the monitoring client is busy or the Internet is temporarily unavailable after a successful synchronization. Subsequent SNTP corrections are reflected in the schedule.
 - **Manual:** On and Off act immediately after saving manual mode. The On button is not available until the first successful SNTP synchronization. Manual commands are rejected by the API in automatic mode. Switching to manual mode starts with the light off.
 - **Save:** commits the mode and both times to a single NVS record and applies them immediately. They survive ordinary resets and loss of power (provided NVS is not erased). First-use defaults are manual/off with a schedule of 08:00–20:00. The manual On/Off state itself is not stored; after any restart the output is off until the first successful SNTP synchronization, and manual mode then requires a new On command.
 
