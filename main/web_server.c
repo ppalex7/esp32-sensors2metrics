@@ -14,6 +14,9 @@
 #ifdef CONFIG_SCD40_TEMPERATURE_CALIBRATION_ENABLED
 #include "temperature_calibration.h"
 #endif
+#ifdef CONFIG_PLANT_LIGHTING_ENABLED
+#include "plant_light.h"
+#endif
 
 static const char *TAG = "web_server";
 extern const char index_html_start[] asm("_binary_index_html_start");
@@ -110,6 +113,130 @@ static esp_err_t calibrate_temperature_handler(httpd_req_t *req)
 }
 #endif
 
+#ifdef CONFIG_PLANT_LIGHTING_ENABLED
+static bool add_lighting_status(cJSON *root)
+{
+    PlantLightStatus status = plant_light_get_status();
+    cJSON *object = cJSON_AddObjectToObject(root, "plant_lighting");
+    return object &&
+           cJSON_AddBoolToObject(object, "automatic", status.settings.automatic) &&
+           cJSON_AddNumberToObject(object, "on_minute", status.settings.on_minute) &&
+           cJSON_AddNumberToObject(object, "off_minute", status.settings.off_minute) &&
+           cJSON_AddBoolToObject(object, "output_on", status.output_on) &&
+           cJSON_AddBoolToObject(object, "clock_ready", status.clock_ready) &&
+           (status.clock_ready ? cJSON_AddStringToObject(object, "local_time", status.local_time)
+                               : cJSON_AddNullToObject(object, "local_time"));
+}
+
+static esp_err_t send_lighting_status(httpd_req_t *req)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (!root || !add_lighting_status(root)) {
+        cJSON_Delete(root);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+    }
+    return send_json(req, root);
+}
+
+static esp_err_t read_lighting_request(httpd_req_t *req, cJSON **json)
+{
+    *json = NULL;
+    char content_type[32];
+    if (httpd_req_get_hdr_value_str(req, "Content-Type", content_type, sizeof(content_type)) != ESP_OK ||
+        strcasecmp(content_type, "application/json") != 0) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Expected application/json");
+    }
+    char body[129];
+    if (req->content_len == 0 || req->content_len >= sizeof(body)) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid body length");
+    }
+    size_t received = 0;
+    while (received < req->content_len) {
+        int count = httpd_req_recv(req, body + received, req->content_len - received);
+        if (count <= 0) {
+            return ESP_FAIL;
+        }
+        received += count;
+    }
+    // The API only accepts a flat object with boolean and numeric values.
+    unsigned opens = 0;
+    for (size_t i = 0; i < received; ++i) {
+        if (body[i] == '\0' || body[i] == '[' || body[i] == ']' || (body[i] == '{' && ++opens > 1)) {
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Expected a flat JSON object");
+        }
+    }
+    body[received] = '\0';
+    cJSON *parsed = cJSON_ParseWithLengthOpts(body, received + 1, NULL, true);
+    if (!cJSON_IsObject(parsed)) {
+        cJSON_Delete(parsed);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON object");
+    }
+    *json = parsed;
+    return ESP_OK;
+}
+
+static bool valid_minute(const cJSON *item)
+{
+    return cJSON_IsNumber(item) && item->valueint >= 0 && item->valueint < 24 * 60 &&
+           item->valuedouble == item->valueint;
+}
+
+static esp_err_t lighting_settings_handler(httpd_req_t *req)
+{
+    cJSON *json;
+    esp_err_t err = read_lighting_request(req, &json);
+    if (!json) {
+        return err;
+    }
+    const cJSON *automatic = cJSON_GetObjectItemCaseSensitive(json, "automatic");
+    const cJSON *on = cJSON_GetObjectItemCaseSensitive(json, "on_minute");
+    const cJSON *off = cJSON_GetObjectItemCaseSensitive(json, "off_minute");
+    if (!cJSON_IsBool(automatic) || !valid_minute(on) || !valid_minute(off)) {
+        cJSON_Delete(json);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Expected automatic and integer minutes of day");
+    }
+    PlantLightSettings updated = {
+        .automatic = cJSON_IsTrue(automatic),
+        .on_minute = on->valueint,
+        .off_minute = off->valueint,
+    };
+    cJSON_Delete(json);
+    err = plant_light_save(&updated);
+    if (err == ESP_ERR_INVALID_ARG) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "On time must be earlier than off time on the same day");
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to save lighting settings: %s", esp_err_to_name(err));
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to save lighting settings");
+    }
+    return send_lighting_status(req);
+}
+
+static esp_err_t lighting_manual_handler(httpd_req_t *req)
+{
+    cJSON *json;
+    esp_err_t err = read_lighting_request(req, &json);
+    if (!json) {
+        return err;
+    }
+    const cJSON *on = cJSON_GetObjectItemCaseSensitive(json, "on");
+    if (!cJSON_IsBool(on)) {
+        cJSON_Delete(json);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Expected boolean on");
+    }
+    err = plant_light_set_manual(cJSON_IsTrue(on));
+    cJSON_Delete(json);
+    if (err == ESP_ERR_INVALID_STATE) {
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "Manual mode required; switching on also requires synchronized time");
+    }
+    if (err != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to change lighting state");
+    }
+    return send_lighting_status(req);
+}
+#endif
+
 static esp_err_t status_handler(httpd_req_t *req)
 {
     DeviceLabels labels = device_config_get();
@@ -134,6 +261,9 @@ static esp_err_t status_handler(httpd_req_t *req)
               cJSON_AddBoolToObject(root, "scd40_data_ready", status.co2_data_ready)
 #ifdef CONFIG_SCD40_TEMPERATURE_CALIBRATION_ENABLED
               && add_calibration_status(root)
+#endif
+#ifdef CONFIG_PLANT_LIGHTING_ENABLED
+              && add_lighting_status(root)
 #endif
               ;
 
@@ -251,6 +381,10 @@ esp_err_t web_server_start(void)
         {.uri = "/api/labels", .method = HTTP_POST, .handler = labels_handler},
 #ifdef CONFIG_SCD40_TEMPERATURE_CALIBRATION_ENABLED
         {.uri = "/api/scd40/calibrate-temperature", .method = HTTP_POST, .handler = calibrate_temperature_handler},
+#endif
+#ifdef CONFIG_PLANT_LIGHTING_ENABLED
+        {.uri = "/api/plant-light/settings", .method = HTTP_POST, .handler = lighting_settings_handler},
+        {.uri = "/api/plant-light/manual", .method = HTTP_POST, .handler = lighting_manual_handler},
 #endif
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); ++i) {

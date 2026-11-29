@@ -24,6 +24,29 @@ menu "Local web server"
             sensor temperature from the local web page and persist it in SCD40.
 endmenu
 
+menu "Plant lighting"
+    config PLANT_LIGHTING_ENABLED
+        bool "Enable plant lighting control (GPIO14)"
+        depends on IDF_TARGET_ESP32C6 && LOCAL_WEB_SERVER_ENABLED
+        default n
+        help
+            Control an active-high MOSFET on GPIO14 of the WeAct ESP32-C6 MINI.
+            Schedule and manual mode are configured via the local HTTP page.
+            The output remains off until the first SNTP synchronization.
+
+    config PLANT_LIGHTING_NTP_SERVER
+        string "NTP server"
+        depends on PLANT_LIGHTING_ENABLED
+        default "pool.ntp.org"
+
+    config PLANT_LIGHTING_TIMEZONE
+        string "Local time zone (POSIX TZ)"
+        depends on PLANT_LIGHTING_ENABLED
+        default "MSK-3"
+        help
+            POSIX time zone for the lighting schedule. MSK-3 means UTC+3.
+endmenu
+
 menu "Yandex.Monitoring configuration"
         config MONITORING_FOLDER
         string "Yandex Cloud Folder id"

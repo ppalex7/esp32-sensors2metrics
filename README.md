@@ -57,3 +57,35 @@ With **Local web server → Enable SCD40 temperature offset calibration** enable
 The sensor task waits up to 60 seconds for a fresh, valid reading from both sensors. It stops SCD40 measurement, reads the existing offset, calculates `new offset = old offset + SCD40 temperature - reference temperature`, and rejects values outside the recommended 0–20 °C range. It verifies the raw offset before issuing `persist_settings` to save it in the sensor's own EEPROM, then resumes low-power periodic measurements. The alert shows temperatures, old/new offsets in °C and hexadecimal, and whether persistence succeeded. A new SCD40 sample can take approximately 30 seconds after restarting measurements. Calibration is manual because EEPROM writes are limited.
 
 API: `POST /api/scd40/calibrate-temperature` with an empty body and `Content-Type: application/json` queues a calibration and returns `202 Accepted` with an `id`. Poll `GET /api/status` for `scd40_temperature_calibration`: `state` is `idle`, `pending`, `running`, `succeeded` or `failed`. The terminal status includes available old/new raw offsets, reference/SCD40 temperatures, `persisted` and any error. A concurrent request returns `409 Conflict`. When calibration is disabled at build time, the endpoint and status field are omitted and the button remains hidden.
+
+### Plant lighting (WeAct ESP32-C6 MINI)
+
+In `idf.py menuconfig`, enable **Plant lighting → Enable plant lighting control (GPIO14)** (`CONFIG_PLANT_LIGHTING_ENABLED`, off by default). The option is only available for the ESP32-C6 target with the local HTTP server enabled. The feature does not change the existing sensor and RGB LED logic.
+
+Use the pin marked **14**, between 13 and 15 on the board header (not the chip's physical pin number). GPIO14 is neither a boot strapping pin nor used by the board LED, USB, UART0 or flash. The firmware drives it active-high for a low-side, logic-level N-channel MOSFET: `0` = off, `1` = on. Keep an external gate-to-source pull-down resistor so the load remains off while the MCU is in reset or being flashed. Use a MOSFET specified for the 3.3 V gate drive and connect the MCU and power supply grounds. The build rejects a GPIO14 conflict with `DEBUG_PIN`, `I2C_MASTER_SDA` or `I2C_MASTER_SCL`.
+
+The firmware starts SNTP after acquiring Wi-Fi IP, using `pool.ntp.org` by default, and periodically synchronizes system time (normally hourly, via the ESP-IDF setting `CONFIG_LWIP_SNTP_UPDATE_DELAY`). The NTP server and POSIX time zone are configurable in the same menu. The default `MSK-3` is Moscow time (UTC+3, no daylight saving). The local page displays synchronized local time and the actual output state.
+
+The lighting section of the page offers two modes, two local daily times and a Save button:
+
+- **Automatic:** on from the start time inclusive until the end time exclusive. The schedule must be within the same day, with start strictly earlier than end. The independent lighting task checks the time every second, including while the monitoring client is busy or the Internet is temporarily unavailable after a successful synchronization. Subsequent SNTP corrections are reflected in the schedule.
+- **Manual:** On and Off act immediately after saving manual mode. The On button is not available until the first successful SNTP synchronization. Manual commands are rejected by the API in automatic mode. Switching to manual mode starts with the light off.
+- **Save:** commits the mode and both times to a single NVS record and applies them immediately. They survive ordinary resets and loss of power (provided NVS is not erased). First-use defaults are manual/off with a schedule of 08:00–20:00. The manual On/Off state itself is not stored; after any restart the output is off until the first successful SNTP synchronization, and manual mode then requires a new On command.
+
+When the feature is disabled no lighting GPIO configuration, scheduler, SNTP initialization, lighting API endpoints or visible lighting controls are added.
+
+API (only when enabled; POST requests require `Content-Type: application/json`):
+
+- `GET /api/status`: includes `plant_lighting` with `automatic`, `on_minute`, `off_minute` (integer minutes after local midnight), `output_on`, `clock_ready` and `local_time` (or `null` before synchronization).
+- `POST /api/plant-light/settings`: e.g. `{"automatic":true,"on_minute":480,"off_minute":1200}`. Rejects invalid times, saves and returns current lighting status.
+- `POST /api/plant-light/manual`: `{"on":true}` or `{"on":false}`. Returns lighting status; `409 Conflict` if automatic mode is active or if turning on before synchronization.
+
+Both POST responses wrap the lighting status in `plant_lighting`. As with the rest of the local API, use only on the trusted local network.
+
+Host-side schedule policy and UI tests (no ESP-IDF required):
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -I main main/plant_light_policy.c tests/test_plant_light_policy.c -o /tmp/test_plant_light_policy
+/tmp/test_plant_light_policy
+node tests/test_plant_light_ui.js
+```

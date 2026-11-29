@@ -7,6 +7,10 @@ if(CONFIG_SCD40_TEMPERATURE_CALIBRATION_ENABLED)
     list(APPEND web_server_sources "temperature_calibration.c")
 endif()
 
+if(CONFIG_PLANT_LIGHTING_ENABLED)
+    set(plant_lighting_sources "plant_light.c" "plant_light_policy.c")
+endif()
+
 idf_component_register(SRCS
                               "main.c" 
                               "bmp.c"
@@ -15,6 +19,7 @@ idf_component_register(SRCS
                               "watchdog.c"
                               "device_config.c"
                               ${web_server_sources}
+                              ${plant_lighting_sources}
                            
                        PRIV_REQUIRES
                               cjson

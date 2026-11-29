@@ -21,6 +21,9 @@
 #ifdef CONFIG_SCD40_TEMPERATURE_CALIBRATION_ENABLED
 #include "temperature_calibration.h"
 #endif
+#ifdef CONFIG_PLANT_LIGHTING_ENABLED
+#include "plant_light.h"
+#endif
 #include "wifi.h"
 #include "bmp.h"
 #include "metrics.h"
@@ -304,14 +307,28 @@ void send_metrics()
 
 void app_main(void)
 {
+#ifdef CONFIG_PLANT_LIGHTING_ENABLED
+    // Hold the MOSFET off before any network or sensor initialization.
+    ESP_ERROR_CHECK(plant_light_gpio_init());
+#endif
     watchdog_start();
     wifi_init_nvs();
+#ifdef CONFIG_PLANT_LIGHTING_ENABLED
+    ESP_ERROR_CHECK(plant_light_init());
+#endif
     esp_err_t config_err = device_config_init();
     if (config_err != ESP_OK)
     {
         ESP_LOGE(TAG, "Failed to load labels: %s", esp_err_to_name(config_err));
     }
     wifi_init_sta();
+#ifdef CONFIG_PLANT_LIGHTING_ENABLED
+    esp_err_t time_err = plant_light_start_sntp();
+    if (time_err != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to start lighting SNTP: %s", esp_err_to_name(time_err));
+    }
+#endif
 
     configure_gpio();
     configure_i2c();

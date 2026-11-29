@@ -7,7 +7,7 @@
   <style>
     body{font:16px system-ui,sans-serif;max-width:44rem;margin:2rem auto;padding:0 1rem;color:#222}
     h1{font-size:1.5rem}h2{font-size:1.1rem;margin:1.5rem 0 .5rem}
-    label{display:block;margin:.75rem 0}input{display:block;box-sizing:border-box;width:100%;padding:.5rem;font:inherit}
+    label{display:block;margin:.75rem 0}input,select{display:block;box-sizing:border-box;width:100%;padding:.5rem;font:inherit}
     button{font:inherit;padding:.5rem 1rem}table{width:100%;border-collapse:collapse}
     th,td{text-align:left;padding:.4rem;border-bottom:1px solid #ddd}.muted{color:#555}
     .ok{color:#17692a}.warn{color:#9a4300}
@@ -22,6 +22,20 @@
   <section id="calibration" hidden>
     <button id="calibrate" type="button" disabled>Calibrate SCD40 temperature offset</button>
     <span id="calibration-status" role="status"></span>
+  </section>
+  <section id="plant-lighting" hidden>
+    <h2>Plant lighting</h2>
+    <p id="light-status" role="status"></p>
+    <form id="light-settings">
+      <label>Mode<select id="light-mode" disabled><option value="auto">Automatic</option><option value="manual">Manual</option></select></label>
+      <label>Switch on (local time)<input id="light-on-time" type="time" required disabled></label>
+      <label>Switch off (local time)<input id="light-off-time" type="time" required disabled></label>
+      <button id="light-save" type="submit" disabled>Save</button>
+      <button id="light-on" type="button" disabled>On</button>
+      <button id="light-off" type="button" disabled>Off</button>
+      <span id="light-result" role="status"></span>
+    </form>
+    <p class="muted">Save applies the mode and daily schedule. On/Off are available only in saved manual mode. After restart the output stays off until time is synchronized; manual mode also requires a new On command.</p>
   </section>
   <h2>Monitoring labels</h2>
   <p id="sending"></p>
@@ -38,6 +52,7 @@
     const form = el('settings'), locationInput = el('location'), roomInput = el('room');
     let initialized = false, saving = false;
     let calibrating = false, referenceSensor = '';
+    let lighting = null, lightingDirty = false, lightingBusy = false, lightingRevision = 0;
     const measurements = {temperature:['Temperature','°C',2],air_pressure:['Air pressure','Pa',1],relative_humidity:['Humidity','%',1],co2_concentration:['CO₂','ppm',0]};
     function showLabels(data, updateInputs) {
       el('sending').textContent = data.labels_ready ? 'Saved labels: sending enabled' : 'Saved labels: sending disabled (labels missing)';
@@ -84,6 +99,70 @@
     function formatOffset(raw) {
       return raw === undefined ? 'Unknown' : (raw * 175 / 65535).toFixed(3) + ' °C (0x' + raw.toString(16).toUpperCase().padStart(4, '0') + ')';
     }
+    function formatTime(minute) {
+      return String(Math.floor(minute / 60)).padStart(2, '0') + ':' + String(minute % 60).padStart(2, '0');
+    }
+    function timeMinute(value) {
+      const [hour, minute] = value.split(':').map(Number);
+      return hour * 60 + minute;
+    }
+    function lightingControls() {
+      const disabled = !lighting || lightingBusy;
+      for (const id of ['light-mode', 'light-on-time', 'light-off-time', 'light-save']) el(id).disabled = disabled;
+      const manual = !disabled && !lighting.automatic && el('light-mode').value === 'manual';
+      el('light-on').disabled = !manual || !lighting.clock_ready;
+      el('light-off').disabled = !manual;
+    }
+    function showLighting(data) {
+      lighting = data.plant_lighting || null;
+      el('plant-lighting').hidden = !lighting;
+      if (!lighting) return;
+      if (!lightingDirty) {
+        el('light-mode').value = lighting.automatic ? 'auto' : 'manual';
+        el('light-on-time').value = formatTime(lighting.on_minute);
+        el('light-off-time').value = formatTime(lighting.off_minute);
+      }
+      const mode = lighting.automatic ? 'Automatic' : 'Manual';
+      const schedule = formatTime(lighting.on_minute) + '–' + formatTime(lighting.off_minute);
+      el('light-status').textContent = 'Output: ' + (lighting.output_on ? 'ON' : 'OFF') + ' · Saved: ' + mode + ', ' + schedule
+        + ' · ' + (lighting.clock_ready ? 'Local time: ' + lighting.local_time : 'Waiting for NTP');
+      lightingControls();
+    }
+    for (const id of ['light-mode', 'light-on-time', 'light-off-time']) {
+      el(id).addEventListener('input', () => { lightingDirty = true; lightingControls(); });
+    }
+    async function lightingRequest(action, payload) {
+      if (lightingBusy || !lighting) return;
+      lightingBusy = true;
+      ++lightingRevision;
+      lightingControls();
+      el('light-result').textContent = action === 'settings' ? 'Saving…' : 'Switching…';
+      try {
+        const response = await fetch('/api/plant-light/' + action, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(5000)});
+        if (!response.ok) throw new Error(await response.text());
+        const data = await response.json();
+        if (action === 'settings') lightingDirty = false;
+        showLighting(data);
+        el('light-result').textContent = action === 'settings' ? 'Saved.' : 'Done.';
+      } catch (error) {
+        el('light-result').textContent = 'Request failed: ' + error.message;
+      } finally {
+        lightingBusy = false;
+        ++lightingRevision;
+        lightingControls();
+      }
+    }
+    el('light-settings').addEventListener('submit', event => {
+      event.preventDefault();
+      const on_minute = timeMinute(el('light-on-time').value), off_minute = timeMinute(el('light-off-time').value);
+      if (!Number.isInteger(on_minute) || !Number.isInteger(off_minute) || !(0 <= on_minute && on_minute < off_minute && off_minute < 1440)) {
+        el('light-result').textContent = 'On time must be earlier than off time on the same day.';
+        return;
+      }
+      lightingRequest('settings', {automatic:el('light-mode').value === 'auto',on_minute,off_minute});
+    });
+    el('light-on').addEventListener('click', () => lightingRequest('manual', {on:true}));
+    el('light-off').addEventListener('click', () => lightingRequest('manual', {on:false}));
     el('calibrate').addEventListener('click', async () => {
       if (calibrating || !referenceSensor || !confirm('Calibrate SCD40 using ' + referenceSensor + ' as the reference and save to sensor EEPROM? Both sensors should be at thermal equilibrium.')) return;
       calibrating = true;
@@ -120,12 +199,14 @@
       }
     });
     async function refresh() {
+      const revision = lightingRevision;
       try {
         const response = await fetch('/api/status', {cache:'no-store'});
         if (!response.ok) throw new Error('HTTP ' + response.status);
         const data = await response.json();
         showReadings(data);
         showCalibration(data);
+        if (!lightingBusy && revision === lightingRevision) showLighting(data);
         if (!saving) showLabels(data, !initialized);
         if (!initialized) {
           initialized = true;
