@@ -35,7 +35,7 @@
       <button id="light-off" type="button" disabled>Off</button>
       <span id="light-result" role="status"></span>
     </form>
-    <p class="muted">Save applies the mode and daily schedule. On/Off are available only in saved manual mode. After restart the output stays off until time is synchronized; manual mode also requires a new On command.</p>
+    <p class="muted">Save applies the mode and daily schedule. On/Off are available only in saved manual mode. Both modes fade on and off over about 8 seconds. After restart the output stays off until time is synchronized; manual mode also requires a new On command.</p>
   </section>
   <h2>Monitoring labels</h2>
   <p id="sending"></p>
@@ -124,7 +124,8 @@
       }
       const mode = lighting.automatic ? 'Automatic' : 'Manual';
       const schedule = formatTime(lighting.on_minute) + '–' + formatTime(lighting.off_minute);
-      el('light-status').textContent = 'Output: ' + (lighting.output_on ? 'ON' : 'OFF') + ' · Saved: ' + mode + ', ' + schedule
+      const output = lighting.fading ? (lighting.output_on ? 'Fading on' : 'Fading off') : (lighting.output_on ? 'ON' : 'OFF');
+      el('light-status').textContent = 'Output: ' + output + ' (' + lighting.brightness_percent + '% PWM) · Saved: ' + mode + ', ' + schedule
         + ' · ' + (lighting.clock_ready ? 'Local time: ' + lighting.local_time : 'Waiting for NTP');
       lightingControls();
     }
@@ -143,7 +144,7 @@
         const data = await response.json();
         if (action === 'settings') lightingDirty = false;
         showLighting(data);
-        el('light-result').textContent = action === 'settings' ? 'Saved.' : 'Done.';
+        el('light-result').textContent = action === 'settings' ? 'Saved.' : 'Command accepted.';
       } catch (error) {
         el('light-result').textContent = 'Request failed: ' + error.message;
       } finally {

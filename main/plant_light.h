@@ -7,7 +7,9 @@
 typedef struct {
     PlantLightSettings settings;
     bool clock_ready;
-    bool output_on;
+    bool output_on; // Requested on/off state (target of the fade).
+    bool fading;
+    uint8_t brightness_percent; // Current PWM duty, not measured light output.
     char local_time[16];
 } PlantLightStatus;
 

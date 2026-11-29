@@ -32,6 +32,7 @@ menu "Plant lighting"
         help
             Control an active-high MOSFET on GPIO14 of the WeAct ESP32-C6 MINI.
             Schedule and manual mode are configured via the local HTTP page.
+            Uses 5 kHz LEDC PWM with approximately 8-second on/off fades.
             The output remains off until the first SNTP synchronization.
 
     config PLANT_LIGHTING_NTP_SERVER

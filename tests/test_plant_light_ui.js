@@ -13,12 +13,12 @@ const document = {getElementById(id) {
 }};
 const el = id => document.getElementById(id);
 const requests = [];
-let state = {automatic:true,on_minute:480,off_minute:1200,clock_ready:false,output_on:false,local_time:null};
+let state = {automatic:true,on_minute:480,off_minute:1200,clock_ready:false,output_on:false,fading:false,brightness_percent:0,local_time:null};
 const context = vm.createContext({document, AbortSignal, fetch: async (url, options) => {
   const body = JSON.parse(options.body);
   requests.push({url, body});
   if (url.endsWith('/settings')) state = {...state, ...body};
-  if (url.endsWith('/manual')) state = {...state,output_on:body.on};
+  if (url.endsWith('/manual')) state = {...state,output_on:body.on,fading:true};
   return {ok:true,json:async () => ({plant_lighting:state})};
 }});
 // Omit the initial sensor polling call; exercise the lighting UI directly.
@@ -56,12 +56,24 @@ const idle = () => new Promise(resolve => setImmediate(resolve));
   el('light-on').events.click();
   await idle();
   assert.deepEqual(requests[1], {url:'/api/plant-light/manual',body:{on:true}});
-  assert.match(el('light-status').textContent, /Output: ON/);
+  assert.match(el('light-status').textContent, /Output: Fading on \(0% PWM\)/);
+
+  state = {...state,brightness_percent:50};
+  show({plant_lighting:state});
+  assert.match(el('light-status').textContent, /Fading on \(50% PWM\)/);
+  assert.equal(el('light-off').disabled, false); // Reversal is available during the transition.
+  el('light-off').events.click();
+  await idle();
+  assert.deepEqual(requests[2], {url:'/api/plant-light/manual',body:{on:false}});
+  assert.match(el('light-status').textContent, /Fading off \(50% PWM\)/);
+  state = {...state,fading:false,brightness_percent:0};
+  show({plant_lighting:state});
+  assert.match(el('light-status').textContent, /Output: OFF \(0% PWM\)/);
 
   // An overnight interval cannot be saved.
   el('light-on-time').value = '21:00';
   el('light-settings').events.submit({preventDefault(){}});
   await idle();
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 3);
   assert.match(el('light-result').textContent, /earlier than off time/);
 })().catch(error => {console.error(error);process.exitCode = 1;});

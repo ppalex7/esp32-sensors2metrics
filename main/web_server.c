@@ -123,6 +123,8 @@ static bool add_lighting_status(cJSON *root)
            cJSON_AddNumberToObject(object, "on_minute", status.settings.on_minute) &&
            cJSON_AddNumberToObject(object, "off_minute", status.settings.off_minute) &&
            cJSON_AddBoolToObject(object, "output_on", status.output_on) &&
+           cJSON_AddBoolToObject(object, "fading", status.fading) &&
+           cJSON_AddNumberToObject(object, "brightness_percent", status.brightness_percent) &&
            cJSON_AddBoolToObject(object, "clock_ready", status.clock_ready) &&
            (status.clock_ready ? cJSON_AddStringToObject(object, "local_time", status.local_time)
                                : cJSON_AddNullToObject(object, "local_time"));
