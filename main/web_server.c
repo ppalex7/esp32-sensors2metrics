@@ -120,6 +120,7 @@ static bool add_lighting_status(cJSON *root)
     cJSON *object = cJSON_AddObjectToObject(root, "plant_lighting");
     return object &&
            cJSON_AddBoolToObject(object, "automatic", status.settings.automatic) &&
+           cJSON_AddBoolToObject(object, "saved_automatic", status.saved_automatic) &&
            cJSON_AddNumberToObject(object, "on_minute", status.settings.on_minute) &&
            cJSON_AddNumberToObject(object, "off_minute", status.settings.off_minute) &&
            cJSON_AddBoolToObject(object, "output_on", status.output_on) &&
@@ -211,6 +212,23 @@ static esp_err_t lighting_settings_handler(httpd_req_t *req)
         ESP_LOGE(TAG, "Failed to save lighting settings: %s", esp_err_to_name(err));
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to save lighting settings");
     }
+    return send_lighting_status(req);
+}
+
+static esp_err_t lighting_mode_handler(httpd_req_t *req)
+{
+    cJSON *json;
+    esp_err_t err = read_lighting_request(req, &json);
+    if (!json) {
+        return err;
+    }
+    const cJSON *automatic = cJSON_GetObjectItemCaseSensitive(json, "automatic");
+    if (!cJSON_IsBool(automatic)) {
+        cJSON_Delete(json);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Expected boolean automatic");
+    }
+    plant_light_set_mode(cJSON_IsTrue(automatic));
+    cJSON_Delete(json);
     return send_lighting_status(req);
 }
 
@@ -386,6 +404,7 @@ esp_err_t web_server_start(void)
 #endif
 #ifdef CONFIG_PLANT_LIGHTING_ENABLED
         {.uri = "/api/plant-light/settings", .method = HTTP_POST, .handler = lighting_settings_handler},
+        {.uri = "/api/plant-light/mode", .method = HTTP_POST, .handler = lighting_mode_handler},
         {.uri = "/api/plant-light/manual", .method = HTTP_POST, .handler = lighting_manual_handler},
 #endif
     };

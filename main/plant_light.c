@@ -46,7 +46,8 @@ typedef struct {
     uint8_t version;
 } StoredSettings;
 
-static PlantLightSettings settings = { .on_minute = 8 * 60, .off_minute = 20 * 60, .automatic = false };
+static PlantLightSettings saved_settings = { .on_minute = 8 * 60, .off_minute = 20 * 60, .automatic = false };
+static bool active_automatic;
 static SemaphoreHandle_t lock;
 static atomic_bool synchronized = false;
 static bool manual_on;
@@ -123,7 +124,7 @@ static esp_err_t load_settings(void)
         !plant_light_settings_valid(&loaded)) {
         return ESP_ERR_INVALID_STATE;
     }
-    settings = loaded;
+    saved_settings = loaded;
     return ESP_OK;
 }
 
@@ -137,11 +138,27 @@ static bool get_local_time(struct tm *local)
 }
 
 // All state and output changes are serialized between the HTTP task and the scheduler.
+static PlantLightSettings active_settings_locked(void)
+{
+    PlantLightSettings active = saved_settings;
+    active.automatic = active_automatic;
+    return active;
+}
+
+static void set_mode_locked(bool automatic)
+{
+    if (active_automatic != automatic) {
+        manual_on = false;
+        active_automatic = automatic;
+    }
+}
+
 static void update_output_locked(void)
 {
     struct tm local = {0};
     bool ready = get_local_time(&local);
-    bool desired = plant_light_should_be_on(&settings, ready, local.tm_hour * 60 + local.tm_min, manual_on);
+    PlantLightSettings active = active_settings_locked();
+    bool desired = plant_light_should_be_on(&active, ready, local.tm_hour * 60 + local.tm_min, manual_on);
     if (desired != output_on) {
         // Cancel any in-flight fade and ramp from the current hardware duty. The fixed
         // slope makes a complete transition ~8 s and a partial reversal proportionally shorter.
@@ -176,6 +193,7 @@ esp_err_t plant_light_init(void)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Cannot load lighting settings (%s); using manual/off defaults", esp_err_to_name(err));
     }
+    active_automatic = saved_settings.automatic;
     lock = xSemaphoreCreateMutex();
     if (!lock) {
         return ESP_ERR_NO_MEM;
@@ -207,7 +225,11 @@ esp_err_t plant_light_start_sntp(void)
 PlantLightStatus plant_light_get_status(void)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
-    PlantLightStatus status = { .settings = settings, .output_on = output_on };
+    PlantLightStatus status = {
+        .settings = active_settings_locked(),
+        .saved_automatic = saved_settings.automatic,
+        .output_on = output_on,
+    };
     uint32_t duty = ledc_get_duty(LIGHT_PWM_MODE, LIGHT_PWM_CHANNEL);
     status.brightness_percent = (duty * 100 + LIGHT_PWM_MAX_DUTY / 2) / LIGHT_PWM_MAX_DUTY;
     status.fading = duty != (output_on ? LIGHT_PWM_MAX_DUTY : 0);
@@ -244,21 +266,27 @@ esp_err_t plant_light_save(const PlantLightSettings *updated)
     nvs_close(handle);
     if (err == ESP_OK) {
         xSemaphoreTake(lock, portMAX_DELAY);
-        if (settings.automatic != updated->automatic) {
-            manual_on = false;
-        }
-        settings = *updated;
+        saved_settings = *updated;
+        set_mode_locked(updated->automatic);
         update_output_locked();
         xSemaphoreGive(lock);
     }
     return err;
 }
 
+void plant_light_set_mode(bool automatic)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    set_mode_locked(automatic);
+    update_output_locked();
+    xSemaphoreGive(lock);
+}
+
 esp_err_t plant_light_set_manual(bool on)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
     struct tm local;
-    if (settings.automatic || (on && !get_local_time(&local))) {
+    if (active_automatic || (on && !get_local_time(&local))) {
         xSemaphoreGive(lock);
         return ESP_ERR_INVALID_STATE;
     }

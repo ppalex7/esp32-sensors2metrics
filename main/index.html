@@ -26,16 +26,16 @@
   <section id="plant-lighting" hidden>
     <h2>Plant lighting</h2>
     <p id="light-status" role="status"></p>
+    <label>Mode (applies immediately)<select id="light-mode" disabled><option value="auto">Automatic</option><option value="manual">Manual</option></select></label>
+    <button id="light-on" type="button" disabled>On</button>
+    <button id="light-off" type="button" disabled>Off</button>
     <form id="light-settings">
-      <label>Mode<select id="light-mode" disabled><option value="auto">Automatic</option><option value="manual">Manual</option></select></label>
       <label>Switch on (local time)<input id="light-on-time" type="time" required disabled></label>
       <label>Switch off (local time)<input id="light-off-time" type="time" required disabled></label>
       <button id="light-save" type="submit" disabled>Save</button>
-      <button id="light-on" type="button" disabled>On</button>
-      <button id="light-off" type="button" disabled>Off</button>
       <span id="light-result" role="status"></span>
     </form>
-    <p class="muted">Save applies the mode and daily schedule. On/Off are available only in saved manual mode. Both modes fade on and off over about 8 seconds. After restart the output stays off until time is synchronized; manual mode also requires a new On command.</p>
+    <p class="muted">Mode changes and manual On/Off take effect immediately without saving. Save stores the current mode and daily schedule and applies the new times. Both modes fade on and off over about 8 seconds. After restart the saved mode is restored and the output stays off until time is synchronized; manual mode also requires a new On command.</p>
   </section>
   <h2>Monitoring labels</h2>
   <p id="sending"></p>
@@ -52,7 +52,7 @@
     const form = el('settings'), locationInput = el('location'), roomInput = el('room');
     let initialized = false, saving = false;
     let calibrating = false, referenceSensor = '';
-    let lighting = null, lightingDirty = false, lightingBusy = false, lightingRevision = 0;
+    let lighting = null, lightingScheduleDirty = false, lightingBusy = false, lightingRevision = 0;
     const measurements = {temperature:['Temperature','°C',2],air_pressure:['Air pressure','Pa',1],relative_humidity:['Humidity','%',1],co2_concentration:['CO₂','ppm',0]};
     function showLabels(data, updateInputs) {
       el('sending').textContent = data.labels_ready ? 'Saved labels: sending enabled' : 'Saved labels: sending disabled (labels missing)';
@@ -109,7 +109,7 @@
     function lightingControls() {
       const disabled = !lighting || lightingBusy;
       for (const id of ['light-mode', 'light-on-time', 'light-off-time', 'light-save']) el(id).disabled = disabled;
-      const manual = !disabled && !lighting.automatic && el('light-mode').value === 'manual';
+      const manual = !disabled && !lighting.automatic;
       el('light-on').disabled = !manual || !lighting.clock_ready;
       el('light-off').disabled = !manual;
     }
@@ -117,21 +117,24 @@
       lighting = data.plant_lighting || null;
       el('plant-lighting').hidden = !lighting;
       if (!lighting) return;
-      if (!lightingDirty) {
-        el('light-mode').value = lighting.automatic ? 'auto' : 'manual';
+      el('light-mode').value = lighting.automatic ? 'auto' : 'manual';
+      if (!lightingScheduleDirty) {
         el('light-on-time').value = formatTime(lighting.on_minute);
         el('light-off-time').value = formatTime(lighting.off_minute);
       }
       const mode = lighting.automatic ? 'Automatic' : 'Manual';
+      const savedMode = lighting.saved_automatic ? 'Automatic' : 'Manual';
       const schedule = formatTime(lighting.on_minute) + '–' + formatTime(lighting.off_minute);
       const output = lighting.fading ? (lighting.output_on ? 'Fading on' : 'Fading off') : (lighting.output_on ? 'ON' : 'OFF');
-      el('light-status').textContent = 'Output: ' + output + ' (' + lighting.brightness_percent + '% PWM) · Saved: ' + mode + ', ' + schedule
+      el('light-status').textContent = 'Output: ' + output + ' (' + lighting.brightness_percent + '% PWM) · Mode: ' + mode
+        + (lighting.automatic !== lighting.saved_automatic ? ' (temporary)' : '') + ' · Saved: ' + savedMode + ', ' + schedule
         + ' · ' + (lighting.clock_ready ? 'Local time: ' + lighting.local_time : 'Waiting for NTP');
       lightingControls();
     }
-    for (const id of ['light-mode', 'light-on-time', 'light-off-time']) {
-      el(id).addEventListener('input', () => { lightingDirty = true; lightingControls(); });
+    for (const id of ['light-on-time', 'light-off-time']) {
+      el(id).addEventListener('input', () => { lightingScheduleDirty = true; });
     }
+    el('light-mode').addEventListener('change', () => lightingRequest('mode', {automatic:el('light-mode').value === 'auto'}));
     async function lightingRequest(action, payload) {
       if (lightingBusy || !lighting) return;
       lightingBusy = true;
@@ -142,10 +145,12 @@
         const response = await fetch('/api/plant-light/' + action, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(5000)});
         if (!response.ok) throw new Error(await response.text());
         const data = await response.json();
-        if (action === 'settings') lightingDirty = false;
+        if (action === 'settings') lightingScheduleDirty = false;
         showLighting(data);
         el('light-result').textContent = action === 'settings' ? 'Saved.' : 'Command accepted.';
       } catch (error) {
+        // Restore the last confirmed mode; the next poll reconciles a lost response.
+        if (lighting) el('light-mode').value = lighting.automatic ? 'auto' : 'manual';
         el('light-result').textContent = 'Request failed: ' + error.message;
       } finally {
         lightingBusy = false;
@@ -160,7 +165,7 @@
         el('light-result').textContent = 'On time must be earlier than off time on the same day.';
         return;
       }
-      lightingRequest('settings', {automatic:el('light-mode').value === 'auto',on_minute,off_minute});
+      if (lighting) lightingRequest('settings', {automatic:lighting.automatic,on_minute,off_minute});
     });
     el('light-on').addEventListener('click', () => lightingRequest('manual', {on:true}));
     el('light-off').addEventListener('click', () => lightingRequest('manual', {on:false}));

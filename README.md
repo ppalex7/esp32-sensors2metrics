@@ -66,11 +66,12 @@ Use the pin marked **14**, between 13 and 15 on the board header (not the chip's
 
 The firmware starts SNTP after acquiring Wi-Fi IP, using `pool.ntp.org` by default, and periodically synchronizes system time (normally hourly, via the ESP-IDF setting `CONFIG_LWIP_SNTP_UPDATE_DELAY`). The NTP server and POSIX time zone are configurable in the same menu. The default `MSK-3` is Moscow time (UTC+3, no daylight saving). The local page displays synchronized local time, the target output state, whether a transition is in progress and the current PWM duty percentage.
 
-The lighting section of the page offers two modes, two local daily times and a Save button:
+The lighting section of the page has an operating-mode selector separate from the daily schedule form:
 
 - **Automatic:** the on transition starts when the start time is reached; the off transition starts when the end time is reached. The schedule must be within the same day, with start strictly earlier than end. The independent lighting task checks the time every five seconds, including while the monitoring client is busy or the Internet is temporarily unavailable after a successful synchronization. Subsequent SNTP corrections are reflected in the schedule.
-- **Manual:** On and Off start their transitions immediately after saving manual mode. The On button is not available until the first successful SNTP synchronization. Manual commands are rejected by the API in automatic mode. Switching to manual mode sets the target to off.
-- **Save:** commits the mode and both times to a single NVS record and applies them immediately. They survive ordinary resets and loss of power (provided NVS is not erased). First-use defaults are manual/off with a schedule of 08:00–20:00. The manual On/Off state itself is not stored; after any restart the output is off until the first successful SNTP synchronization, and manual mode then requires a new On command.
+- **Manual:** On and Off start their transitions immediately whenever the current mode is manual, even if automatic mode is saved in NVS. The On button is not available until the first successful SNTP synchronization. Manual commands are rejected by the API in active automatic mode. Switching from automatic to manual sets the target to off.
+- **Mode selector:** changes the operating mode immediately without writing to NVS or applying unsaved schedule edits. Returning to automatic mode immediately reevaluates the saved schedule. The page shows the current mode separately from the saved one.
+- **Save:** commits the current mode and both times to a single NVS record and applies the new schedule. Saving while already in manual mode does not interrupt the current manual output. The saved settings survive ordinary resets and loss of power (provided NVS is not erased); temporary mode changes do not. First-use defaults are manual/off with a schedule of 08:00–20:00. The manual On/Off state itself is not stored; after any restart the output is off until the first successful SNTP synchronization, and manual mode then requires a new On command.
 
 Both automatic and manual switching use a non-blocking hardware fade with a linear PWM ramp of approximately eight seconds from 0% to 100% or vice versa (512 steps, 78 PWM periods per step; approximately 7.99 seconds). If the target changes during a transition, the current fade is stopped and reversed from its current duty at the same rate, so a partial transition is proportionally shorter. Repeating the same command does not restart the fade. The timer and PWM channel are initialized at zero duty before network startup; no fade is started until the initial SNTP synchronization allows the light to turn on.
 
@@ -78,8 +79,9 @@ When the feature is disabled no lighting GPIO configuration, scheduler, SNTP ini
 
 API (only when enabled; POST requests require `Content-Type: application/json`):
 
-- `GET /api/status`: includes `plant_lighting` with `automatic`, `on_minute`, `off_minute` (integer minutes after local midnight), `output_on` (target state), `fading`, `brightness_percent` (current PWM duty), `clock_ready` and `local_time` (or `null` before synchronization).
+- `GET /api/status`: includes `plant_lighting` with `automatic` (current operating mode), `saved_automatic` (mode restored on restart), `on_minute`, `off_minute` (applied schedule, integer minutes after local midnight), `output_on` (target state), `fading`, `brightness_percent` (current PWM duty), `clock_ready` and `local_time` (or `null` before synchronization).
 - `POST /api/plant-light/settings`: e.g. `{"automatic":true,"on_minute":480,"off_minute":1200}`. Rejects invalid times, saves and returns current lighting status.
-- `POST /api/plant-light/manual`: `{"on":true}` or `{"on":false}`. Returns lighting status; `409 Conflict` if automatic mode is active or if turning on before synchronization.
+- `POST /api/plant-light/mode`: `{"automatic":true}` or `{"automatic":false}`. Switches the current operating mode without saving it to NVS and returns lighting status.
+- `POST /api/plant-light/manual`: `{"on":true}` or `{"on":false}`. Returns lighting status; `409 Conflict` if automatic mode is active (regardless of the saved mode) or if turning on before synchronization.
 
-Both POST responses wrap the lighting status in `plant_lighting`. As with the rest of the local API, use only on the trusted local network.
+All three POST responses wrap the lighting status in `plant_lighting`. As with the rest of the local API, use only on the trusted local network.
